@@ -77,7 +77,9 @@ def wiki_search(lang, q, offset=0, limit=10):
     params = {"action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": limit, "gsroffset": offset,
               "prop": "extracts|info|pageviews", "exintro": 1, "explaintext": 1, "exlimit": "max", "exchars": 1200,
               "inprop": "url", "format": "json", "utf8": 1}
-    data = _get_json(WIKI_API.format(lang=lang) + "?" + urllib.parse.urlencode(params))
+    return _pages_to_docs(_get_json(WIKI_API.format(lang=lang) + "?" + urllib.parse.urlencode(params)), lang)
+
+def _pages_to_docs(data, lang):
     out = []
     for p in sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0)):
         text = re.sub(r"\s+", " ", p.get("extract", "")).strip()
@@ -88,6 +90,19 @@ def wiki_search(lang, q, offset=0, limit=10):
                     "views": views, "pop": round(pop_from_views(views), 3), "cred": cred_for(url)})
     return out
 
+def wiki_category(lang, cat, cont=None, limit=20):
+    """صفحات تصنيف واحد (دفعة)؛ يعيد (وثائق، رمز المتابعة أو None). كل تصنيف = مجال."""
+    params = {"action": "query", "generator": "categorymembers", "gcmtitle": "Category:" + cat, "gcmtype": "page",
+              "gcmlimit": limit, "prop": "extracts|info|pageviews", "exintro": 1, "explaintext": 1, "exlimit": "max",
+              "exchars": 1200, "inprop": "url", "format": "json", "utf8": 1, **(cont or {})}
+    data = _get_json(WIKI_API.format(lang=lang) + "?" + urllib.parse.urlencode(params))
+    return _pages_to_docs(data, lang), data.get("continue")
+
+def wiki_subcats(lang, cat):
+    params = {"action": "query", "list": "categorymembers", "cmtitle": "Category:" + cat, "cmtype": "subcat",
+              "cmlimit": 500, "format": "json", "utf8": 1}
+    data = _get_json(WIKI_API.format(lang=lang) + "?" + urllib.parse.urlencode(params))
+    return [m["title"].split(":", 1)[1] for m in data.get("query", {}).get("categorymembers", [])]
 
 # ---------- أرشيف الإنترنت (archive.org): واجهة بحث متقدم عامة، والتنزيلات = شهرة ----------
 def archive_search(q, rows=10):
