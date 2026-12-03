@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OmniSearch — محرّك البحث الفدرالي</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#fafaf7;--card:#fff;--tx:#1c1b18;--mu:#6b6a64;--ac:#2f6f5e;--bd:#e4e2da;--chip:#e6f1ed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17181a;--card:#202225;--tx:#ececE8;--mu:#9a9a94;--ac:#6fc3a9;--bd:#33363a;--chip:#26362f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#17181a;--card:#202225;--tx:#ececE8;--mu:#9a9a94;--ac:#6fc3a9;--bd:#33363a;--chip:#26362f;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,"Segoe UI",Tahoma,sans-serif;line-height:1.7}
+main{max-width:760px;margin:0 auto;padding:1.5rem 1rem 3rem}
+h1{font-size:1.6rem;margin:.2rem 0}.sub{color:var(--mu);margin:0 0 1rem}
+.row{display:flex;gap:.5rem}
+input,select,textarea,button{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.6rem .8rem}
+input,textarea{flex:1;min-width:0;width:100%}
+button{cursor:pointer;background:var(--ac);color:#fff;border-color:var(--ac)}
+button.ghost{background:transparent;color:var(--tx);border-color:var(--bd)}
+.tabs{display:flex;gap:.5rem;margin:1rem 0}
+.tabs button{background:transparent;color:var(--mu);border-color:var(--bd)}.tabs button.on{background:var(--chip);color:var(--ac);border-color:var(--ac)}
+.chip{display:inline-block;background:var(--chip);color:var(--ac);border-radius:99px;padding:.1rem .7rem;margin:.15rem;font-size:.85rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:.8rem 1rem;margin:.6rem 0}
+.card h3{margin:0 0 .2rem;font-size:1.05rem}.url{color:var(--mu);font-size:.8rem;direction:ltr;text-align:right;word-break:break-all}
+.mu{color:var(--mu);font-size:.9rem}.grid{display:grid;gap:.5rem}
+.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>OmniSearch</h1>
+<p class="sub">محرّك متخصص لكل مجال، وموجّه ذكي يدمج قدراتها كلها في نتيجة واحدة.</p>
+<div class="row"><input id="q" placeholder="ابحث: أعراض السكري، عقد الشغل، python error، وصفة كسكسي..." autofocus><button id="go">بحث</button></div>
+<div class="tabs"><button class="on" data-t="s">البحث</button><button data-t="d">المجالات والفهرسة</button></div>
+
+<section id="s"><div id="route" class="mu"></div><div id="res"></div></section>
+
+<section id="d" class="hide">
+<div id="stats" class="mu"></div>
+<h3>استيراد نتائج الزاحف</h3>
+<p class="mu">شغّل <code dir="ltr">python crawler.py</code> على جهازك، ثم اختر الملف <code dir="ltr">index.json</code> الناتج.</p>
+<div class="row"><input type="file" id="imp" accept=".json,application/json"></div>
+<h3>أضف وثيقة إلى فهرس</h3>
+<div class="grid">
+<select id="dom"></select>
+<input id="newdom" placeholder="أو اسم مجال جديد (مثل: الرياضة)">
+<input id="newterms" placeholder="كلمات مفتاحية للمجال الجديد، مفصولة بمسافات">
+<input id="title" placeholder="العنوان">
+<textarea id="text" rows="4" placeholder="النص"></textarea>
+<input id="url" placeholder="الرابط (اختياري)" dir="ltr">
+<div class="row"><button id="add">أضف إلى الفهرس</button><button id="reset" class="ghost">مسح ما أضفته</button></div>
+</div>
+<p class="mu" id="msg"></p>
+</section>
+
+<p class="mu">ملاحظة: الوثائق المدمجة عيّنات تجريبية. الصفحة لا تزحف على الإنترنت بنفسها (متصفحك يمنع ذلك)، لكن يمكنك لصق محتوى حقيقي في أي مجال ويُفهرس فورًا.</p>
+</main>
+
+<script>
+/* ---------- معالجة النص ---------- */
+const PRE=["وال","بال","كال","فال","ال","لل","و","ب","ك","ل"];
+const norm=t=>t.toLowerCase().normalize("NFKC").replace(/[\u064B-\u0652\u0640]/g,"").replace(/[إأآ]/g,"ا").replace(/ى/g,"ي").replace(/ة/g,"ه");
+function stem(w){if(/^[a-z]/.test(w)){for(const s of["ing","es","s"])if(w.endsWith(s)&&w.length>s.length+2)return w.slice(0,-s.length);return w}
+ for(const p of PRE)if(w.startsWith(p)&&w.length>p.length+2)return w.slice(p.length);return w}
+const tok=t=>(norm(t).match(/[\p{L}\p{N}]+/gu)||[]).map(stem);
+
+/* ---------- محرّك المجال: BM25 + بصمة للموجّه ---------- */
+class Engine{
+ constructor(name,label,terms,docs){this.name=name;this.label=label;this.terms=terms;this.docs=docs;this.build()}
+ build(){const k1=1.5,b=.75;this.k1=k1;this.b=b;
+  this.tf=this.docs.map(d=>{const m=new Map();tok(d.title+" "+d.text).forEach(t=>m.set(t,(m.get(t)||0)+1));return m});
+  this.len=this.tf.map(m=>[...m.values()].reduce((a,c)=>a+c,0));
+  this.avg=this.len.reduce((a,c)=>a+c,0)/Math.max(this.docs.length,1);
+  const df=new Map();this.tf.forEach(m=>m.forEach((_,t)=>df.set(t,(df.get(t)||0)+1)));
+  const n=this.docs.length;this.idf=new Map([...df].map(([t,c])=>[t,Math.log(1+(n-c+.5)/(c+.5))]));
+  this.prof=new Map();this.tf.forEach(m=>m.forEach((v,t)=>this.prof.set(t,(this.prof.get(t)||0)+v)));
+  tok(this.terms).forEach(t=>this.prof.set(t,(this.prof.get(t)||0)+5))}
+ affinity(q){if(!q.length)return 0;let h=0,w=0;q.forEach(t=>{if(this.prof.has(t)){h++;w+=Math.log(1+this.prof.get(t))}});return h/q.length*Math.min(1,w/4)}
+ search(q,k){const out=[];this.docs.forEach((d,i)=>{let s=0;const f0=this.tf[i];
+  q.forEach(t=>{const f=f0.get(t);if(f)s+=this.idf.get(t)*f*(this.k1+1)/(f+this.k1*(1-this.b+this.b*this.len[i]/this.avg))});
+  if(s>0)out.push({d,s})});return out.sort((a,b)=>b.s-a.s).slice(0,k)}
+}
+
+/* ---------- الموجّه + الدمج (RRF مرجّح) ---------- */
+class Omni{
+ constructor(){this.e=new Map()}
+ reg(e){this.e.set(e.name,e)}
+ loose(query){const qs=norm(query).split(/\s+/).filter(w=>w.length>=3).map(w=>w.length>4?w.slice(0,-1):w);const out=[];this.e.forEach(e=>e.docs.forEach(d=>{const h=norm(d.title+' '+d.text);const c=qs.filter(w=>h.includes(w)).length;if(c)out.push({...d,domain:e.label,c})}));return out.sort((a,b)=>b.c-a.c).slice(0,8)}
+ route(q){let a=[...this.e.values()].map(e=>[e,e.affinity(q)]).sort((x,y)=>y[1]-x[1]).slice(0,3).filter(x=>x[1]>=.05);
+  return a.length?a:[...this.e.values()].map(e=>[e,.1])}
+ search(query,k=8){const q=tok(query),routes=this.route(q),fused=new Map(),meta=new Map();
+  routes.forEach(([e,aff])=>e.search(q,k).forEach((r,i)=>{const u=r.d.url||r.d.title;
+   fused.set(u,(fused.get(u)||0)+(1+2*aff)/(60+i+1));if(!meta.has(u))meta.set(u,{...r.d,domain:e.label})}));
+  return{routes,results:[...fused].sort((a,b)=>b[1]-a[1]).slice(0,k).map(([u])=>meta.get(u))}}
+}
+
+/* ---------- بيانات تجريبية: عشرة مجالات ---------- */
+const D=(title,text)=>({title,text,url:''});
+const SEED=[
+["medicine","الطب","طبيب دواء مرض علاج symptoms treatment doctor",[
+ D("أعراض السكري","العطش الشديد وكثرة التبول وفقدان الوزن والتعب من أعراض مرض السكري","https://example.org/diabetes"),
+ D("ارتفاع ضغط الدم","ضغط الدم المرتفع يزيد خطر السكتة والقلب ويعالج بالدواء ونمط الحياة","https://example.org/hypertension"),
+ D("Vitamin D deficiency","symptoms of vitamin D deficiency include fatigue and bone pain","https://example.org/vitd")]],
+["law","القانون","قانون محكمة عقد فصل law court legal محامي",[
+ D("عقد الشغل","القانون ينظم عقد العمل والفصل التعسفي والأجر وحقوق العامل","https://example.org/labor"),
+ D("حقوق المستأجر","القانون يحمي المستأجر من الإخلاء دون إشعار ويحدد مدة عقد الإيجار","https://example.org/tenant"),
+ D("Contract law basics","a contract requires offer, acceptance and consideration","https://example.org/contract")]],
+["science","العلوم","بحث ورقة فيزياء كيمياء احياء paper physics biology",[
+ D("الثقوب السوداء","الثقب الأسود منطقة في الفضاء جاذبيتها شديدة لا يفلت منها الضوء","https://example.org/blackhole"),
+ D("CRISPR gene editing","CRISPR allows precise editing of DNA sequences in living cells","https://example.org/crispr"),
+ D("التمثيل الضوئي","تحول النباتات ضوء الشمس والماء وثاني أكسيد الكربون إلى سكر وأكسجين","https://example.org/photo")]],
+["code","البرمجة","كود برمجة خطأ function bug error python javascript api",[
+ D("Python list comprehension","list comprehension creates a list in one line python syntax","https://example.org/pylist"),
+ D("خطأ IndexError في بايثون","يحدث الخطأ عند الوصول إلى فهرس خارج حدود القائمة في بايثون","https://example.org/indexerror"),
+ D("REST API design","design REST api with resources http verbs and status codes","https://example.org/rest")]],
+["jobs","الوظائف","وظيفة عمل توظيف راتب job hiring salary cv مقابلة",[
+ D("مهندس برمجيات في تونس","وظيفة مهندس برمجيات في تونس العاصمة خبرة سنتين راتب تنافسي","https://example.org/job1"),
+ D("Remote data analyst","remote data analyst position sql python dashboards","https://example.org/job2"),
+ D("كيف تكتب سيرة ذاتية","نصائح لكتابة سيرة ذاتية مختصرة تلفت انتباه مسؤول التوظيف","https://example.org/cv")]],
+["food","الطبخ","وصفة طبخ أكلة recipe cook ingredients مطبخ",[
+ D("الكسكسي التونسي","الكسكسي بالعلوش والخضر طريقة التحضير والبهارات التونسية","https://example.org/couscous"),
+ D("Shakshuka recipe","shakshuka eggs poached in spicy tomato and pepper sauce","https://example.org/shakshuka"),
+ D("طريقة عمل الخبز","خبز منزلي بالدقيق والخميرة والماء مع وقت للتخمير","https://example.org/bread")]],
+["travel","السفر","سفر رحلة فندق طيران تأشيرة travel hotel flight visa",[
+ D("زيارة قرطاج","مواقع قرطاج الأثرية قرب تونس العاصمة وأفضل وقت للزيارة","https://example.org/carthage"),
+ D("Cheap flights tips","book flights midweek and compare airlines to find cheap fares","https://example.org/flights"),
+ D("تأشيرة شنغن","شروط تأشيرة شنغن والوثائق المطلوبة ومدة المعالجة","https://example.org/schengen")]],
+["finance","المال","مال استثمار بنك ضريبة سهم finance bank tax invest",[
+ D("ما هو التضخم","التضخم ارتفاع عام في الأسعار يقلل القوة الشرائية للنقود","https://example.org/inflation"),
+ D("Index funds explained","index funds track a market index with low fees for long term investing","https://example.org/index"),
+ D("كيف تدخر شهريا","قاعدة بسيطة لتوزيع الدخل بين الضروريات والادخار والترفيه","https://example.org/save")]],
+["history","التاريخ","تاريخ حضارة حرب امبراطورية history empire war ancient",[
+ D("قرطاج وروما","الحروب البونيقية بين قرطاج وروما وسقوط قرطاج عام 146 قبل الميلاد","https://example.org/punic"),
+ D("The Ottoman Empire","the ottoman empire lasted from 1299 to 1922 and ruled much of the mediterranean","https://example.org/ottoman"),
+ D("ابن خلدون","ابن خلدون مؤسس علم الاجتماع وصاحب المقدمة وهو من تونس","https://example.org/khaldun")]],
+["education","التعليم","تعليم دراسة جامعة امتحان منحة learn study university exam scholarship",[
+ D("كيف تذاكر بفعالية","المراجعة المتباعدة والاختبار الذاتي أفضل من إعادة القراءة","https://example.org/study"),
+ D("Scholarship applications","write a clear personal statement and gather recommendation letters early","https://example.org/scholar"),
+ D("تعلم لغة جديدة","الاستماع اليومي والكلمات الأكثر شيوعا يسرعان تعلم اللغة","https://example.org/lang")]]
+];
+
+const M=(n,l,terms,pairs)=>[n,l,terms,pairs.map(([title,text])=>({title,text,url:''}))];
+const MORE=[
+M('medicine','الطب','',[
+[`الأنفلونزا`,`عدوى فيروسية تنفسية تسبب الحمى والسعال وآلام الجسم، تنتقل بالرذاذ، ويقي منها التطعيم السنوي وغسل اليدين.`],
+[`فقر الدم`,`نقص الهيموغلوبين في الدم يسبب الشحوب والإرهاق وضيق النفس، وأشيع أسبابه نقص الحديد.`],
+[`الصداع النصفي`,`صداع نابض غالبا في جانب واحد يصاحبه غثيان وحساسية للضوء، ويفيد النوم المنتظم وتجنب المحفزات.`],
+[`المضادات الحيوية`,`تقتل البكتيريا أو توقف نموها ولا تعالج الفيروسات كالزكام، وسوء استعمالها يسبب مقاومة البكتيريا.`],
+[`إسعاف الحروق`,`برّد الحرق بماء جار فاتر نحو عشرين دقيقة، ولا تضع عليه معجون أسنان أو زبدة، وراجع الطبيب إن كان واسعا.`],
+[`النوم الصحي`,`يحتاج البالغ عادة إلى سبع ساعات نوم فأكثر، وقلة النوم تضعف التركيز والمناعة والمزاج.`]]),
+M('law','القانون','',[
+[`الملكية الفكرية`,`حقوق المؤلف وبراءات الاختراع والعلامات التجارية تحمي الإبداع وتمنح صاحبه حق استغلاله.`],
+[`التقادم`,`مرور مدة يحددها القانون يسقط الحق في رفع الدعوى، وتختلف المدد حسب نوع الدعوى.`],
+[`الشركة ذات المسؤولية المحدودة`,`SARL شركة لا يسأل الشريك فيها عن ديونها إلا بحدود حصته في رأس المال.`],
+[`GDPR data protection`,`European regulation that protects personal data and gives people rights to access, correct and erase their data.`],
+[`الاستئناف`,`طريق طعن يعرض فيه الحكم على محكمة أعلى لمراجعته خلال آجال محددة.`],
+[`الدفاع الشرعي`,`يجوز للمرء رد اعتداء حال عليه بما يتناسب معه، وتختلف شروطه من دولة لأخرى.`]]),
+M('science','العلوم','',[
+[`الجاذبية`,`قوة تجاذب بين الكتل وصفها نيوتن بقانون التربيع العكسي وفسرها آينشتاين بانحناء الزمكان.`],
+[`DNA structure`,`DNA carries genetic instructions as a double helix built from four bases: A, T, G and C.`],
+[`الجدول الدوري`,`ترتيب العناصر الكيميائية حسب العدد الذري، وضع صورته الأشهر مندليف عام 1869.`],
+[`تغير المناخ`,`ارتفاع حرارة الأرض بفعل غازات الدفيئة الناتجة أساسا عن حرق الوقود الأحفوري.`],
+[`سرعة الضوء`,`نحو 300 ألف كيلومتر في الثانية في الفراغ، وهي أقصى سرعة لانتقال المعلومة.`],
+[`Evolution by natural selection`,`species change over generations because individuals with helpful traits survive and reproduce more, as Darwin proposed in 1859.`]]),
+M('code','البرمجة','',[
+[`JavaScript async await`,`async functions return promises and await pauses execution until the promise resolves, making asynchronous code read like normal code.`],
+[`Git الأساسيات`,`نظام تحكم بالإصدارات: git add لتجهيز الملفات وgit commit لحفظ لقطة وgit push لرفعها إلى المستودع.`],
+[`SQL JOIN`,`يجمع صفوف جدولين بشرط مشترك، وأشهر أنواعه INNER JOIN وLEFT JOIN.`],
+[`Big O notation`,`يصف نمو زمن الخوارزمية مع حجم المدخلات، مثل O(n) خطي وO(log n) لوغاريتمي.`],
+[`HTTP status codes`,`200 OK success, 301 redirect, 404 not found, 500 server error.`],
+[`لغة بايثون`,`لغة سهلة القراءة تستعمل في الذكاء الاصطناعي وتحليل البيانات وتطوير الويب والأتمتة.`]]),
+M('jobs','الوظائف','',[
+[`التحضير لمقابلة العمل`,`ابحث عن الشركة، وجهز أمثلة عن إنجازاتك، وتدرب على أسئلة شائعة، وحضّر أسئلتك لهم.`],
+[`التفاوض على الراتب`,`اعرف متوسط السوق لوظيفتك، واذكر قيمة ما تقدمه، ولا تقبل أول عرض قبل أن تفكر فيه.`],
+[`العمل عن بعد`,`يتطلب انضباطا وأدوات تواصل جيدة وحدودا واضحة بين وقت العمل وحياتك الشخصية.`],
+[`LinkedIn profile tips`,`use a clear photo, a headline that states your value, and a summary with measurable achievements.`],
+[`المهارات المطلوبة`,`التواصل وحل المشكلات والعمل الجماعي والتعلم المستمر مطلوبة في أغلب الوظائف.`]]),
+M('food','الطبخ','',[
+[`الشكشوكة التونسية`,`بيض مطبوخ في صلصة طماطم وفلفل وثوم وكمون، يقدم ساخنا مع الخبز.`],
+[`البريك التونسي`,`ورقة البريك المحشوة بالبيض والتونة والبقدونس تقلى حتى تصير ذهبية مقرمشة.`],
+[`الهريسة`,`معجون فلفل حار مجفف مع الثوم والكراوية وزيت الزيتون، من أشهر ما يميز المطبخ التونسي.`],
+[`Pasta carbonara`,`traditional recipe uses eggs, pecorino cheese, guanciale and black pepper, with no cream.`],
+[`الحمص بالطحينة`,`حمص مسلوق يخلط مع الطحينة وعصير الليمون والثوم وزيت الزيتون.`]]),
+M('travel','السفر','',[
+[`سيدي بوسعيد`,`قرية بيضاء وزرقاء مطلة على خليج تونس، معروفة بأزقتها ومقاهيها.`],
+[`جزيرة جربة`,`جزيرة تونسية بشواطئ جميلة ومعالم مثل كنيس الغريبة وسوق حومة السوق.`],
+[`دوز بوابة الصحراء`,`مدينة في الجنوب التونسي تنطلق منها رحلات الجمال والكثبان في الصحراء الكبرى.`],
+[`Packing light`,`choose versatile clothes in one color palette, roll them, and carry only what you will really use.`],
+[`صلاحية جواز السفر`,`تشترط دول كثيرة أن يكون الجواز صالحا ستة أشهر على الأقل بعد تاريخ الدخول.`]]),
+M('finance','المال','',[
+[`الفائدة المركبة`,`فائدة تحسب على الأصل وعلى الفوائد السابقة معا، لذلك ينمو المال بسرعة أكبر مع طول المدة.`],
+[`قاعدة 50/30/20`,`وزع دخلك: خمسون بالمئة للضروريات وثلاثون للرغبات وعشرون للادخار وسداد الديون.`],
+[`تنويع الاستثمار`,`توزيع المال على أصول مختلفة يقلل خطر خسارة كبيرة إن تراجع أصل واحد.`],
+[`Credit score`,`a number summarizing your borrowing history, used by lenders to decide loans and interest rates.`],
+[`سعر الصرف`,`سعر عملة بدلالة عملة أخرى، يتأثر بالتضخم وأسعار الفائدة والميزان التجاري.`]]),
+M('history','التاريخ','',[
+[`الثورة الفرنسية`,`بدأت عام 1789 وأسقطت الملكية المطلقة ورفعت شعار الحرية والمساواة والإخاء.`],
+[`الحرب العالمية الثانية`,`دارت بين 1939 و1945 وشارك فيها معظم دول العالم وانتهت بهزيمة دول المحور.`],
+[`الأندلس`,`حكم المسلمون الأندلس من عام 711 حتى سقوط غرناطة سنة 1492.`],
+[`Fall of Rome`,`the Western Roman Empire is traditionally said to have ended in 476 CE when Odoacer deposed the last emperor.`],
+[`الثورة الصناعية`,`بدأت في بريطانيا أواخر القرن الثامن عشر وحولت الإنتاج من الحرف اليدوية إلى الآلات والمصانع.`]]),
+M('education','التعليم','',[
+[`تقنية بومودورو`,`اعمل خمسا وعشرين دقيقة بتركيز كامل ثم استرح خمس دقائق، وكرر ذلك أربع مرات.`],
+[`الكتابة الأكاديمية`,`ابدأ بسؤال بحث واضح، واعتمد مصادر موثوقة، ووثّق كل اقتباس لتتجنب الانتحال.`],
+[`Learning to code`,`start with one language, build small projects, read other people's code, and practice a little every day.`],
+[`تقوية الذاكرة`,`النوم الكافي والتكرار المتباعد وشرح المعلومة بكلماتك تثبت ما تتعلمه.`]]),
+M('tech','التقنية','تقنية ذكاء اصطناعي حاسوب انترنت شبكة technology ai cloud security blockchain',[
+[`الذكاء الاصطناعي`,`أنظمة حاسوبية تتعلم من البيانات لأداء مهام مثل فهم اللغة والتعرف على الصور واتخاذ القرار.`],
+[`الحوسبة السحابية`,`استئجار خوادم وتخزين وخدمات عبر الإنترنت بدل امتلاك أجهزة، والدفع حسب الاستعمال.`],
+[`Blockchain`,`a shared ledger of linked blocks that is very hard to alter, used by cryptocurrencies like Bitcoin.`],
+[`الأمن السيبراني`,`استعمل كلمات مرور طويلة مختلفة لكل حساب، وفعّل التحقق بخطوتين، وتجنب الروابط المشبوهة.`],
+[`شبكات الجيل الخامس`,`5G تقنية اتصال لاسلكي أسرع وأقل تأخرا من الجيل الرابع وتدعم أجهزة أكثر.`]]),
+M('sports','الرياضة','رياضة كرة لاعب مباراة بطولة جري سباحة sport football match olympics fitness',[
+[`كرة القدم`,`يلعبها فريقان من أحد عشر لاعبا، وتستمر المباراة تسعين دقيقة، ويفوز من يسجل أهدافا أكثر.`],
+[`كأس العالم`,`بطولة كرة القدم الأكبر للمنتخبات وتقام كل أربع سنوات منذ عام 1930.`],
+[`الجري للمبتدئين`,`ابدأ بالمشي السريع مع فترات جري قصيرة، وزد المسافة تدريجيا، واختر حذاء مناسبا.`],
+[`Olympic Games`,`the ancient Games began in Greece, and the modern Olympics were revived in Athens in 1896.`],
+[`السباحة`,`رياضة تعمل على معظم عضلات الجسم برفق على المفاصل وتناسب أغلب الأعمار.`]]),
+M('geography','الجغرافيا','جغرافيا بلد عاصمة نهر جبل صحراء محيط قارة geography country capital river mountain ocean',[
+[`تونس`,`دولة في شمال أفريقيا على البحر المتوسط، عاصمتها مدينة تونس، وتحدها الجزائر وليبيا.`],
+[`نهر النيل`,`من أطول أنهار العالم، يمر بدول عدة ويصب في البحر المتوسط شمال مصر.`],
+[`Mount Everest`,`the highest mountain above sea level at about 8,849 metres, on the border of Nepal and China.`],
+[`الصحراء الكبرى`,`أكبر صحراء حارة في العالم وتمتد عبر شمال أفريقيا من المحيط الأطلسي إلى البحر الأحمر.`],
+[`المحيط الهادئ`,`أكبر وأعمق محيطات الأرض ويغطي نحو ثلث سطحها.`]]),
+M('nutrition','الصحة والتغذية','غذاء تغذية فيتامين بروتين ماء رياضة صحة diet nutrition protein vitamin water exercise',[
+[`البروتين`,`عنصر غذائي يبني العضلات ويصلح الأنسجة، ويوجد في اللحوم والبيض والبقوليات والألبان.`],
+[`شرب الماء`,`يحتاج الجسم إلى سوائل كافية يوميا، ويختلف المقدار حسب الجو والنشاط، ولون البول الفاتح علامة جيدة.`],
+[`الألياف الغذائية`,`توجد في الخضار والفواكه والحبوب الكاملة وتحسن الهضم وتساعد على الشبع.`],
+[`Mediterranean diet`,`rich in vegetables, olive oil, legumes, whole grains and fish, linked to better heart health.`],
+[`النشاط البدني`,`توصي منظمة الصحة العالمية البالغين بنحو 150 دقيقة على الأقل أسبوعيا من النشاط المعتدل.`]]),
+M('culture','الثقافة والفنون','ثقافة فن ادب رواية شعر موسيقى خط مسرح literature art music poetry novel',[
+[`ألف ليلة وليلة`,`مجموعة حكايات شعبية عربية تروي شهرزاد فيها قصصا لشهريار لتنجو من القتل.`],
+[`الخط العربي`,`فن كتابة الحروف العربية بأساليب منها النسخ والثلث والديواني والكوفي.`],
+[`نجيب محفوظ`,`روائي مصري نال جائزة نوبل للأدب عام 1988، ومن أعماله الثلاثية وأولاد حارتنا.`],
+[`Shakespeare`,`English playwright whose works include Hamlet, Macbeth and Romeo and Juliet.`],
+[`المالوف التونسي`,`لون موسيقي تقليدي في تونس ذو جذور أندلسية يؤدى بآلات كالعود والرباب.`]]),
+M('environment','البيئة','بيئة تدوير طاقة شمسية تلوث مياه تصحر environment recycling solar pollution water energy',[
+[`إعادة التدوير`,`تحويل النفايات كالورق والزجاج والبلاستيك إلى مواد جديدة لتقليل التلوث واستهلاك الموارد.`],
+[`الطاقة الشمسية`,`تحول الألواح الضوئية أشعة الشمس إلى كهرباء، وهي طاقة متجددة مناسبة للمناطق المشمسة.`],
+[`التصحر`,`تدهور الأراضي الخصبة في المناطق الجافة بسبب الجفاف والرعي الجائر وقطع الأشجار.`],
+[`Plastic pollution`,`plastic waste harms oceans and wildlife, and reducing single-use items is the most effective step.`],
+[`ترشيد المياه`,`أصلح التسربات، وقلل مدة الاستحمام، واسق النباتات في الصباح الباكر.`]]),
+M('math','الرياضيات','رياضيات جبر هندسة احتمال معادلة مثلث عدد math algebra geometry probability equation',[
+[`نظرية فيثاغورس`,`في المثلث القائم مربع الوتر يساوي مجموع مربعي الضلعين الآخرين: a² + b² = c².`],
+[`الأعداد الأولية`,`أعداد أكبر من واحد لا تقبل القسمة إلا على نفسها وعلى الواحد، مثل 2 و3 و5 و7.`],
+[`الاحتمالات`,`الاحتمال نسبة الحالات المرغوبة إلى جميع الحالات الممكنة، وقيمته بين صفر وواحد.`],
+[`الخوارزمي`,`عالم رياضيات من القرن التاسع الميلادي وضع أسس الجبر، ومن اسمه جاءت كلمة الخوارزمية.`],
+[`Derivative`,`in calculus the derivative measures how fast a quantity changes, such as speed as the rate of change of position.`]])
+];
+const ALL=(()=>{const m=new Map();[...SEED,...MORE].forEach(([n,l,t,d])=>{if(m.has(n))m.get(n)[3]=m.get(n)[3].concat(d);else m.set(n,[n,l,t,[...d]])});return [...m.values()]})();
+/* ---------- حالة + تخزين محلي (اختياري) ---------- */
+let extra={docs:{},custom:{}}; // docs[name]=[...], custom[name]={label,terms}
+try{const s=localStorage.getItem("omni-extra");if(s)extra=JSON.parse(s)}catch(e){}
+const save=()=>{try{localStorage.setItem("omni-extra",JSON.stringify(extra))}catch(e){}};
+let omni;
+function rebuild(){omni=new Omni();
+ ALL.forEach(([n,l,t,d])=>omni.reg(new Engine(n,l,t,[...d,...(extra.docs[n]||[])])));
+ Object.entries(extra.custom).forEach(([n,c])=>omni.reg(new Engine(n,c.label,c.terms,extra.docs[n]||[])));
+ stats();fillSel()}
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+const DIA={'برشا':'كثير','شنوة':'ماذا','شنو':'ماذا','ايش':'ماذا','علاش':'لماذا','ليش':'لماذا','ليه':'لماذا','توا':'الان','توة':'الان','باهي':'جيد','فين':'اين','وين':'اين','كيفاش':'كيف','ازاي':'كيف','شلون':'كيف','قداش':'كم','بكام':'كم','نحب':'اريد','عايز':'اريد','بدي':'اريد'};
+function detLang(q){for(const [c,r] of [['ar',/[\u0600-\u06FF]/],['ru',/[\u0400-\u04FF]/],['zh',/[\u4E00-\u9FFF]/],['ja',/[\u3040-\u30FF]/],['ko',/[\uAC00-\uD7AF]/],['he',/[\u0590-\u05FF]/],['hi',/[\u0900-\u097F]/],['th',/[\u0E00-\u0E7F]/],['el',/[\u0370-\u03FF]/]])if(r.test(q))return c;
+ const w=q.toLowerCase().split(/\s+/),H={fr:'le la les des une est pour dans que qui avec comment pourquoi',es:'el los las una por para como que donde',de:'der die das und ist nicht wie warum',it:'il lo gli una per come che dove',pt:'os as uma para como onde não',tr:'ve bir bu için nasıl nedir',en:'the is are what how why and for with'};
+ let b='en',n=0;for(const l in H){const c=w.filter(x=>H[l].split(' ').includes(x)).length;if(c>n){n=c;b=l}}return b}
+async function wikiLive(q){const l=detLang(q),msa=q.split(/\s+/).map(w=>DIA[w]||w).join(' '),vars=[...new Set([q,msa])],langs=[...new Set([l,'ar','en','fr'])],jobs=[];
+ vars.forEach(v=>langs.forEach(g=>jobs.push((async()=>{try{const r=await fetch(`https://${g}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(v)}&srlimit=6&format=json&utf8=1&origin=*`);const j=await r.json();return j.query.search.map(h=>({title:h.title,text:h.snippet.replace(/<[^>]+>/g,'').replace(/&quot;/g,'"').replace(/&amp;/g,'&'),url:`https://${g}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g,'_'))}`,source:`ويكيبيديا (${g})`}))}catch(e){return []}})())));
+ const lists=await Promise.all(jobs),f=new Map(),m=new Map();lists.forEach(ls=>ls.forEach((r,i)=>{f.set(r.url,(f.get(r.url)||0)+1/(60+i+1));if(!m.has(r.url))m.set(r.url,r)}));
+ const results=[...f].sort((a,b)=>b[1]-a[1]).slice(0,15).map(([u])=>m.get(u));return results.length?{lang:l,variants:vars,sources:['ويكيبيديا (من المتصفح)'],results}:null}
+async function run(){const query=$("q").value.trim();if(!query)return;
+ $("res").innerHTML='<p class="mu">جارٍ البحث...</p>';
+ let live=null;try{const r=await fetch('/api/search?q='+encodeURIComponent(query));if(r.ok){const j=await r.json();if(j&&Array.isArray(j.results))live=j}}catch(e){}
+ if(!live)live=await wikiLive(query);
+ let {routes,results}=omni.search(query);if(!results.length)results=omni.loose(query);
+ if(live){const seen=new Set(live.results.map(x=>x.url));results=[...live.results.map(x=>({title:x.title,text:x.text,url:x.url,domain:x.source,cred:x.cred,pop:x.pop,verified:x.verified})),...results.filter(r=>!(r.url&&seen.has(r.url)))]}
+ results=results.filter(r=>/^https?:\/\//.test(r.url||''));
+ $("route").innerHTML=(live?`<div>اللغة المكتشفة: <b>${esc(live.lang)}</b> · المصادر: ${esc(live.sources.join('، '))}${live.variants.length>1?' · صيغ البحث: '+esc(live.variants.join(' | ')):''}</div>`:'<div class="mu">وضع محلي (بدون ويب). شغّل server.py للبحث في الإنترنت بروابط حقيقية.</div>')+"المجالات المختارة: "+routes.map(([e,a])=>`<span class="chip">${esc(e.label)} · ${Math.round(a*100)}%</span>`).join("");
+ $("res").innerHTML=results.length?results.map(r=>`<div class="card"><h3>${esc(r.title)} <span class="chip">${esc(r.domain)}</span>${r.cred!=null?`<span class="chip">موثوقية ${Math.round(r.cred*100)}%</span><span class="chip">شهرة ${Math.round(r.pop*100)}%</span>${r.verified?'<span class="chip">✓ رابط مُتحقَّق</span>':''}`:''}</h3><div>${esc(r.text)}</div>${/^https?:\/\//.test(r.url||'')?`<div class="url"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a></div>`:""}</div>`).join(""):'<p class="mu">لا توجد روابط حقيقية لهذا البحث هنا. هذه النسخة لا تتصل بالإنترنت: نزّل الملف وافتحه من جهازك أو شغّل server.py لتحصل على روابط حيّة.</p>'}
+function stats(){$("stats").textContent=`${omni.e.size} مجالًا، ${[...omni.e.values()].reduce((a,e)=>a+e.docs.length,0)} وثيقة مفهرسة.`}
+function fillSel(){$("dom").innerHTML='<option value="">اختر مجالًا موجودًا</option>'+[...omni.e.values()].map(e=>`<option value="${esc(e.name)}">${esc(e.label)}</option>`).join("")}
+function add(){const title=$("title").value.trim(),text=$("text").value.trim(),url=$("url").value.trim();
+ let name=$("dom").value;const nd=$("newdom").value.trim();
+ if(!title||!text){$("msg").textContent="العنوان والنص مطلوبان.";return}
+ if(nd){name="c_"+nd.replace(/\s+/g,"_");extra.custom[name]=extra.custom[name]||{label:nd,terms:$("newterms").value+" "+nd}}
+ if(!name){$("msg").textContent="اختر مجالًا أو اكتب اسم مجال جديد.";return}
+ (extra.docs[name]=extra.docs[name]||[]).push(D(title,text,url));save();rebuild();
+ ["title","text","url","newdom","newterms"].forEach(i=>$(i).value="");$("msg").textContent="تمت الفهرسة. جرّب البحث الآن."}
+$("go").onclick=run;$("q").onkeydown=e=>{if(e.key==="Enter")run()};
+$("add").onclick=add;
+$("imp").onchange=async e=>{const f=e.target.files[0];if(!f)return;
+ try{const data=JSON.parse(await f.text());let n=0;
+  for(const [name,v] of Object.entries(data)){if(!v||!Array.isArray(v.docs))continue;
+   const known=ALL.some(s=>s[0]===name);
+   if(!known&&!extra.custom[name])extra.custom[name]={label:v.label||name,terms:v.terms||v.label||name};
+   const cur=extra.docs[name]=extra.docs[name]||[];const have=new Set(cur.map(d=>d.url||d.title));
+   v.docs.forEach(d=>{const k=d.url||d.title;if(d.title&&d.text&&!have.has(k)){cur.push({title:String(d.title),text:String(d.text),url:String(d.url||"")});have.add(k);n++}})}
+  const ok=(()=>{try{localStorage.setItem("omni-extra",JSON.stringify(extra));return true}catch(x){return false}})();
+  rebuild();$("msg").textContent=`تم استيراد ${n} وثيقة جديدة.`+(ok?"":" (الحجم كبير على التخزين المحلي: تبقى في هذه الجلسة فقط)")}
+ catch(err){$("msg").textContent="ملف غير صالح: "+err.message}
+ e.target.value=""};
+$("reset").onclick=()=>{extra={docs:{},custom:{}};save();rebuild();$("msg").textContent="تم المسح."};
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
+ document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
+ $("s").classList.toggle("hide",b.dataset.t!=="s");$("d").classList.toggle("hide",b.dataset.t!=="d")});
+async function loadIndex(){try{const r=await fetch('/index.json');if(!r.ok)return;const data=await r.json();let n=0;
+ for(const [name,v] of Object.entries(data)){if(!v||!Array.isArray(v.docs))continue;
+  if(!ALL.some(s=>s[0]===name)&&!extra.custom[name])extra.custom[name]={label:v.label||name,terms:v.terms||v.label||name};
+  const cur=extra.docs[name]=extra.docs[name]||[];const have=new Set(cur.map(d=>d.url||d.title));
+  v.docs.forEach(d=>{const k=d.url||d.title;if(d.title&&d.text&&!have.has(k)){cur.push({title:String(d.title),text:String(d.text),url:String(d.url||'')});have.add(k);n++}})}
+ if(n)rebuild()}catch(e){}}
+rebuild();loadIndex();
+</script>
+</body>
+</html>
